@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HEX Patch nhanh</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1020;--panel:#121b30;--line:#2b3a58;--text:#edf2ff;--muted:#aab6cf;--blue:#82aaff;--green:#54d6a2;--red:#ff7d8b}
+*{box-sizing:border-box}body{margin:0;background:linear-gradient(145deg,#0a1020,#14213a);color:var(--text);font:15px/1.5 system-ui,-apple-system,sans-serif}
+main{max-width:850px;margin:34px auto;padding:0 16px 40px}.tag{font-size:11px;letter-spacing:.08em;color:var(--green);font-weight:800}h1{font-size:clamp(27px,5vw,38px);margin:7px 0}p{color:var(--muted);margin:5px 0 18px}.panel{background:#121b30;border:1px solid var(--line);border-radius:16px;padding:18px;margin-top:15px;box-shadow:0 12px 30px #0003}label{display:block;font-weight:700;margin:8px 0}textarea{display:block;width:100%;min-height:180px;background:#080e1b;border:1px solid #354767;border-radius:11px;color:var(--text);padding:13px;resize:vertical;outline:none;font:13px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace}textarea:focus{border-color:var(--blue)}#patchSpec{min-height:125px}.hint{font-size:12px;color:var(--muted);margin:7px 0 0}.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:15px}button{border:0;border-radius:10px;padding:12px 18px;font-weight:800;cursor:pointer;background:var(--blue);color:#071326}button.alt{background:#293b5c;color:var(--text)}button:disabled{opacity:.45;cursor:not-allowed}.status{margin-top:13px;padding:12px;border:1px solid var(--line);border-radius:10px;background:#091222;white-space:pre-wrap;overflow-wrap:anywhere}.ok{color:var(--green)}.err{color:var(--red)}.file{display:block;max-width:100%;margin:9px 0;color:var(--muted)}.result{font-size:13px;color:var(--muted)}@media(max-width:600px){main{margin-top:22px}.panel{padding:14px}textarea{min-height:155px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div class="tag">HEX EDITOR · OFFLINE</div>
+<h1>HEX Patch nhanh</h1>
+<p>Chọn file gốc, nhập HEX cũ và HEX mới ở hai ô riêng biệt, rồi xuất file đã patch.</p>
+</header>
+
+<section class="panel">
+<label for="fileInput">1. Chọn file gốc cần patch</label>
+<input class="file" id="fileInput" type="file">
+<p class="hint" id="fileInfo">Chưa chọn file gốc.</p>
+</section>
+
+<section class="panel">
+<label for="oldHex">2. HEX cũ (đoạn cần tìm)</label>
+<textarea id="oldHex" spellcheck="false" placeholder="Nhập HEX cũ cần tìm...&#10;Ví dụ: 2A C2 CF 3B"></textarea>
+<label for="newHex">3. HEX mới (đoạn thay thế)</label>
+<textarea id="newHex" spellcheck="false" placeholder="Nhập HEX mới để thay vào...&#10;Ví dụ: 00 00 00 00"></textarea>
+<p class="hint">Hai ô nhập độc lập. Tool tìm mọi vị trí chứa HEX cũ trong file và thay bằng HEX mới.</p>
+<div class="actions">
+<button id="patchBtn">PATCH FILE</button>
+<button id="clearBtn" class="alt">XÓA</button>
+</div>
+<div id="status" class="status" aria-live="polite">Đang chờ dữ liệu HEX.</div>
+</section>
+
+<section class="panel">
+<label>File sau khi patch</label>
+<div class="result" id="summary">Chưa có file kết quả.</div>
+<div class="actions">
+<button id="downloadBtn" disabled>TẢI FILE ĐÃ PATCH</button>
+</div>
+<p class="hint">Kết quả được xuất thành file nhị phân (.bin). Nếu thay đổi độ dài đoạn HEX, kích thước file cũng sẽ thay đổi.</p>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let patched=null;
+function parseHex(s){
+  // Strip common hex-dump offsets at line starts, then accept contiguous or spaced hex.
+  const lines=s.split(/\r?\n/).map(line=>line.replace(/^\s*(?:0x)?[0-9a-fA-F]{4,16}\s*:\s*/,'').replace(/^\s*(?:0x)?[0-9a-fA-F]{4,16}\s{2,}/,''));
+  const cleaned=lines.join(' ').replace(/0x/gi,'').replace(/[\s,;|_:-]/g,'');
+  if(!cleaned) throw new Error('Có ô HEX đang để trống.');
+  if(cleaned.length%2!==0) throw new Error('HEX phải có số ký tự chẵn. Hãy kiểm tra byte cuối.');
+  if(!/^[0-9a-fA-F]+$/.test(cleaned)) throw new Error('HEX chứa ký tự không hợp lệ.');
+  const out=new Uint8Array(cleaned.length/2);
+  for(let i=0;i<out.length;i++) out[i]=parseInt(cleaned.slice(i*2,i*2+2),16);
+  return out;
+}
+function findHits(data,needle){
+  const hits=[];
+  for(let i=0;i<=data.length-needle.length;){
+    let match=true;
+    for(let j=0;j<needle.length;j++){if(data[i+j]!==needle[j]){match=false;break;}}
+    if(match){hits.push(i);i+=needle.length;}else i++;
+  }
+  return hits;
+}
+function applyRule(data,oldBytes,newBytes){
+  const hits=findHits(data,oldBytes);
+  if(!hits.length) return {data,hits};
+  const size=data.length+hits.length*(newBytes.length-oldBytes.length);
+  const out=new Uint8Array(size);let read=0,write=0;
+  for(const pos of hits){
+    out.set(data.subarray(read,pos),write);write+=pos-read;
+    out.set(newBytes,write);write+=newBytes.length;
+    read=pos+oldBytes.length;
+  }
+  out.set(data.subarray(read),write);
+  return {data:out,hits};
+}
+function showStatus(message,isError=false){
+  const el=$('status');el.textContent=message;el.className='status '+(isError?'err':'ok');
+}
+$('fileInput').addEventListener('change',()=>{const f=$('fileInput').files[0];$('fileInfo').textContent=f?`Đã chọn: ${f.name} · ${f.size.toLocaleString('vi-VN')} byte`:'Chưa chọn file.';});
+$('patchBtn').addEventListener('click',async()=>{
+  try{
+    const selected=$('fileInput').files[0];
+    if(!selected) throw new Error('Bạn chưa chọn file gốc.');
+    const oldBytes=parseHex($('oldHex').value);
+    const newBytes=parseHex($('newHex').value);
+    let data=new Uint8Array(await selected.arrayBuffer());
+    const result=applyRule(data,oldBytes,newBytes);
+    if(!result.hits.length) throw new Error('Không tìm thấy HEX cũ trong file. Chưa tạo file kết quả.');
+    data=result.data;
+    patched=data;
+    $('downloadBtn').disabled=false;
+    $('summary').textContent=`Đã thay ${result.hits.length} vị trí · ${data.length.toLocaleString('vi-VN')} byte.`;
+    showStatus(`PATCH THÀNH CÔNG\nĐã thay ${result.hits.length} vị trí.\nDung lượng file sau patch: ${data.length.toLocaleString('vi-VN')} byte.`);
+  }catch(e){
+    patched=null;$('downloadBtn').disabled=true;$('summary').textContent='Chưa có file kết quả.';
+    showStatus(e.message,true);
+  }
+});
+$('downloadBtn').addEventListener('click',()=>{
+  if(!patched)return;
+  const blob=new Blob([patched],{type:'application/octet-stream'});
+  const url=URL.createObjectURL(blob),a=document.createElement('a');
+  a.href=url;const original=$('fileInput').files[0];a.download=original ? original.name.replace(/(\.[^.]+)?$/, '_patched$1') : 'hex_patched.bin';document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),1500);
+});
+$('clearBtn').addEventListener('click',()=>{
+  $('oldHex').value='';$('newHex').value='';$('fileInput').value='';$('fileInfo').textContent='Chưa chọn file gốc.';patched=null;
+  $('downloadBtn').disabled=true;$('summary').textContent='Chưa có file kết quả.';
+  showStatus('Đã xóa dữ liệu.');
+});
+</script>
+</body>
+</html>
